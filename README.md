@@ -31,6 +31,8 @@ clicking anywhere.
 - **Watcher** (`quotex-bot/qx_watch.py`): reports only problems: a paper trade
   never sent (`NOTSENT`), an order the broker never confirmed (`NOFILL`), or a
   confirmed order with no close recorded (`LOST`). Silence means healthy.
+- **Supervisor** (`quotex-bot/supervisor.py`): starts all of the above and keeps
+  them running. See [Running](#running).
 
 ## The strategy
 
@@ -85,24 +87,38 @@ Tested and rejected, with the scripts kept so they can be rerun on new data:
 
 ## Running
 
-Start each launcher in its own window, in this order:
+Start **one** thing: `quotex-bot\supervisor.bat`. It opens each bot in its own
+window and checks every 5 seconds that each one is working, not just open:
+
+| Problem | What the supervisor does |
+|---|---|
+| a bot crashes | restarts it (back in ~15 s) |
+| a bot freezes but stays open | its heartbeat goes stale, so it is restarted (~2.5 min) |
+| the computer sleeps and wakes | restarts the mirror, since the Quotex socket does not survive sleep |
+| Chrome or MetaTrader 5 closes | relaunches it |
+| a second copy of a bot appears | closes it; two mirrors on one Quotex page break each other |
+| the supervisor itself dies | `supervisor.bat` restarts it, and it adopts the running bots |
+| Quotex logged out, on the live account, or a bot keeps crashing | Windows notification |
+
+The old `start.bat`, `mirror.bat` and `watch.bat` now just open the supervisor,
+and it refuses to run twice, so any launcher is safe to double-click.
+
+To start it automatically, put a shortcut to `supervisor.bat` in the Windows
+Startup folder (`Win+R`, `shell:startup`).
+
+Keep the computer awake through the trading window. A laptop with its lid
+closed freezes every bot until it wakes; the supervisor recovers afterwards,
+but signals that fired while it slept are lost.
+
+Logs, all UTF-8 with UTC timestamps:
 
 ```
-quotex-bot\chrome.bat      Chrome with the Quotex session (port 9223)
-binary-bot\start.bat       paper bot + dashboard at http://localhost:8766
-quotex-bot\mirror.bat      places trades on Quotex
-quotex-bot\watch.bat       miss watcher, logs to quotex-bot\state\watch.log
+quotex-bot\state\supervisor.log   restarts, sleep/wake, alerts
+quotex-bot\state\health.json      current status of every part
+quotex-bot\state\qx_mirror.log    every order placed or skipped, and why
+quotex-bot\state\qx_watch.log     missed trades (empty = healthy)
+binary-bot\stateot.log          every paper signal and settlement
 ```
-
-Each `.bat` restarts its program if it exits. Start them from Explorer or a
-normal terminal, **not** from a process that will later be closed: anything
-launched as a child of another program dies with it.
-
-The computer has to stay awake for the whole window. A laptop with its lid
-closed freezes every bot until it wakes.
-
-Only **one** process may drive the Quotex page. Two scripts attached to the
-same page will reload it under each other and kill the socket.
 
 ## Tests
 
@@ -111,6 +127,11 @@ cd binary-bot
 python test_qxlink.py       Quotex fills joined to the paper record (17)
 python test_qxpayouts.py    granted-payout gate (12)
 python test_zone.py         support/resistance zone (11)
+```
+
+```
+cd quotex-bot
+python test_supervisor.py   restart decisions, hang detection, backoff (17)
 ```
 
 None of them touch Quotex or the live state.
@@ -126,6 +147,8 @@ None of them touch Quotex or the live state.
 | `binary-bot/dashboard.py` | dashboard |
 | `quotex-bot/qx_live.py` | Quotex socket client: payouts, bars, orders |
 | `quotex-bot/qx_mirror.py` | places what the paper bot opens |
+| `quotex-bot/supervisor.py` | starts, watches and restarts everything |
+| `quotex-bot/logtee.py` | console + log file + heartbeat for each bot |
 | `quotex-bot/PROTOCOL.md` | the Quotex wire protocol, decoded from live capture |
 | `trading-bot/broker_mt5.py` | MetaTrader 5 adapter (kept at this path so imports are unchanged) |
 | `sync.py` | refreshes this repo from the working folders, with a secret scan |

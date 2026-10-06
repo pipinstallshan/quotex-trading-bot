@@ -30,6 +30,7 @@ FILES = {
         "qx_mirror.py", "qx_watch.py", "qx_nywatch.py", "qx_collect.py",
         "qx_fire.py", "qx_assets.py", "qx_probe2.py", "qx_shot.py",
         "PROTOCOL.md", "chrome.bat", "mirror.bat", "watch.bat",
+        "supervisor.py", "supervisor.bat", "logtee.py", "test_supervisor.py",
     ],
     "trading-bot": ["broker_mt5.py"],
 }

@@ -39,6 +39,7 @@ from qx_live import MIN_PAYOUT, Quotex
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))), "binary-bot"))
 import qxpayouts                                    # noqa: E402
+import logtee                                       # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OPEN_F = os.path.join(os.path.dirname(HERE), "binary-bot", "state",
@@ -181,6 +182,9 @@ def read_open():
 
 def main():
     dry = "--dry" in sys.argv
+    logtee.install(os.path.join(HERE, "state", "qx_mirror.log"),
+                   "QX Mirror (places what the paper bot opens)")
+    hb = logtee.Heartbeat(os.path.join(HERE, "state", "heartbeat_mirror"))
     if not debugger():
         print("no debuggable Chrome. Run qx_chrome.py first.")
         return
@@ -217,6 +221,7 @@ def main():
         daily = {"t": 0.0, "day": None, "hit": False, "msg": ""}
 
         while True:
+            hb.beat()
             q.drain()
             if time.time() - last_payout_check > 120:
                 last_payout_check = time.time()

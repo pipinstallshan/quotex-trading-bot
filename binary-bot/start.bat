@@ -1,7 +1,5 @@
 @echo off
-title Binary Paper Test (KEEP OPEN)
-cd /d "%~dp0"
-python run.py
-echo.
-echo ==== bot exited, window kept open so you can see why ====
-pause
+rem Replaced by quotex-bot\supervisor.bat, which starts and watches every bot.
+rem Starting a bot directly risks a second copy, so this opens the supervisor
+rem instead. It refuses to run twice, so double-clicking is always safe.
+start "" "%~dp0..\quotex-bot\supervisor.bat"

@@ -84,10 +84,35 @@ def load_open():
 
 
 def save_open(rows):
+    """Write open.json atomically. On Windows os.replace fails with Access
+    is denied while another process -- the Quotex mirror tails this file
+    several times a second -- has it open for reading. That collision used
+    to throw a full traceback into the run window every few minutes. Retry
+    briefly; the reader holds the file for a millisecond or two."""
     tmp = OPEN_F + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(rows, f, indent=1)
-    os.replace(tmp, OPEN_F)
+    for attempt in range(20):
+        try:
+            os.replace(tmp, OPEN_F)
+            return
+        except PermissionError:
+            time.sleep(0.02 * (attempt + 1))
+    os.replace(tmp, OPEN_F)      # still failing after ~4s: let it raise
+
+
+HEARTBEAT_F = os.path.join(STATE, "heartbeat_paper")
+
+
+def heartbeat():
+    """Touched once per loop pass. The supervisor restarts the bot when this
+    goes stale, which catches a HUNG process -- alive, printing nothing,
+    trading nothing -- not just a crashed one."""
+    try:
+        with open(HEARTBEAT_F, "w", encoding="utf-8") as f:
+            f.write(str(int(time.time())))
+    except OSError:
+        pass
 
 
 def append_trade(t):
@@ -311,6 +336,7 @@ def main():
 
     while True:
         loop_start = time.time()
+        heartbeat()
         try:
             open_trades = settle_due(m, open_trades)
 

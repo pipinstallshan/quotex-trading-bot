@@ -88,6 +88,10 @@ def paper_opens(since_ms):
 
 
 def main():
+    import logtee
+    logtee.install(os.path.join(HERE, "state", "qx_watch.log"),
+                   "QX Miss Watcher (silent = healthy)")
+    hb = logtee.Heartbeat(os.path.join(HERE, "state", "heartbeat_watch"))
     start = time.time() * 1000
     seen = set()
     pending = {}      # key -> (ms, sym, dir)
@@ -95,6 +99,7 @@ def main():
           f"-- only problems are printed", flush=True)
 
     while True:
+        hb.beat()
         now = time.time() * 1000
         sent = [s for s in jsonl(SIGNALS) if s.get("expiry") == 300]
         closes = [c for c in jsonl(TRADES) if c.get("event") == "close"]
