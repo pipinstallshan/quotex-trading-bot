@@ -48,8 +48,47 @@ LOCK_F = os.path.join(STATE, "supervisor.pid")
 PY = sys.executable
 CREATE_NEW_CONSOLE = 0x00000010
 
-TICK = 5                  # seconds between checks
-WAKE_GAP = 30             # a tick this late means the machine was asleep
+TICK = 5                  # seconds between checks while trading
+IDLE_TICK = 20            # ...and while outside the session
+WAKE_GAP = 30             # a tick this much later than planned = was asleep
+
+# TRADING SESSION. Everything runs only around the bot's own trading hours,
+# read from binary-bot/signals.py so the two can never disagree. Outside it
+# the bots and the Quotex Chrome are closed; the supervisor stays, quietly,
+# to start them again. Weekends are skipped: forex is closed and Quotex has
+# no real pairs open. MetaTrader 5 is left alone outside the session.
+#   LEAD  start early enough for Chrome to load and the mirror to attach
+#   TAIL  stay late enough for the last 5-minute trades to settle and for
+#         the watcher's LOST check (15 min grace) to cover them
+sys.path.insert(0, BINARY)
+from signals import TRADE_FROM_HOUR, TRADE_TO_HOUR      # noqa: E402
+SESSION_LEAD_MIN = 15
+SESSION_TAIL_MIN = 20
+
+
+def session_bounds(day_start):
+    """(open, close) epoch seconds of the session on the UTC day starting at
+    day_start, or None on a weekend."""
+    wd = time.gmtime(day_start).tm_wday          # Mon=0 .. Sun=6
+    if wd >= 5:
+        return None
+    return (day_start + TRADE_FROM_HOUR * 3600 - SESSION_LEAD_MIN * 60,
+            day_start + TRADE_TO_HOUR * 3600 + SESSION_TAIL_MIN * 60)
+
+
+def in_session(now):
+    day = now - now % 86400
+    b = session_bounds(day)
+    return bool(b) and b[0] <= now < b[1]
+
+
+def next_open(now):
+    day = now - now % 86400
+    for k in range(0, 8):
+        b = session_bounds(day + k * 86400)
+        if b and b[0] > now:
+            return b[0]
+    return None
 NOTIFY_EVERY = 30 * 60    # same alert at most this often
 BACKOFF = [0, 10, 30, 60, 120, 300]
 CRASHLOOP = 4             # restarts in CRASH_WINDOW -> tell the user
@@ -394,17 +433,71 @@ class Supervisor:
         self.log("status: " + " | ".join(parts))
 
     # -- main loop ------------------------------------------------------------
+    def close_session(self, now):
+        """Session over: stop every bot, then close the Quotex Chrome."""
+        self.log("SESSION OVER. Closing the bots and the Quotex Chrome.")
+        for b in self.bots:
+            if b.proc is not None:
+                self.log(f"{b.name}: stopping for the night")
+                b.kill()
+            b.state = "off"
+            b.next_try = 0.0
+            b.restarts = []
+        close_chrome(self.log)
+        self.chrome_state = "closed (off-session)"
+
+    def open_session(self, now):
+        self.log("SESSION OPENING. Starting MetaTrader, Chrome and the bots.")
+        for b in self.bots:
+            b.state = "stopped"
+            b.next_try = 0.0
+        self.check_mt5(now)
+        if not qx_chrome.debugger():
+            self.log("chrome: starting")
+            qx_chrome.launch()
+        self.check_chrome(now)
+        self.scan(now, adopt=True)
+
     def run(self):
         now = time.time()
         self.log("supervisor starting")
-        self.check_mt5(now)
-        self.check_chrome(now)
-        self.scan(now, adopt=True)
+        self.active = in_session(now)
+        if self.active:
+            self.open_session(now)
+        else:
+            self.scan(now, adopt=True)          # adopt, then close below
+            self.close_session(now)
+        self.last_off_note = 0.0
+        tick = TICK if self.active else IDLE_TICK
+        self.last_tick = time.time()
         while True:
+            time.sleep(tick)
             now = time.time()
             gap = now - self.last_tick
             self.last_tick = now
-            if gap > WAKE_GAP:
+            want = in_session(now)
+
+            if want and not self.active:
+                self.active = True
+                self.open_session(now)
+            elif not want and self.active:
+                self.active = False
+                self.close_session(now)
+
+            if not self.active:
+                tick = IDLE_TICK
+                nxt = next_open(now)
+                if now - self.last_off_note > 1800:
+                    self.last_off_note = now
+                    self.log("outside the trading session. Next start "
+                             f"{time.strftime('%a %H:%M UTC', time.gmtime(nxt))}"
+                             f" ({time.strftime('%H:%M', time.gmtime(nxt + 5 * 3600))}"
+                             " Pakistan)" if nxt else "outside the session")
+                self.write_off_health(now, nxt)
+                continue
+
+            tick = TICK
+            if gap > tick + WAKE_GAP:
                 self.woke(now, gap)
             if now - self.last_mt5 > 30:
                 self.last_mt5 = now
@@ -423,7 +516,48 @@ class Supervisor:
             if now - self.last_status > 60:
                 self.last_status = now
                 self.status_line(h)
-            time.sleep(TICK)
+
+    def write_off_health(self, now, nxt):
+        h = {"updated": int(now), "session": "off",
+             "next_open_utc": time.strftime("%Y-%m-%d %H:%M",
+                                            time.gmtime(nxt)) if nxt else None,
+             "chrome": self.chrome_state, "mt5": "not watched off-session",
+             "bots": {b.name: {"state": "off", "pid": None,
+                               "heartbeat_age_s": None, "restarts_20min": 0}
+                      for b in self.bots}}
+        try:
+            with open(HEALTH_F, "w", encoding="utf-8") as f:
+                json.dump(h, f, indent=1)
+        except OSError:
+            pass
+
+
+def close_chrome(log):
+    """Close the Quotex Chrome gracefully, so it saves its session and the
+    login survives to tomorrow. Force it only if it will not close."""
+    if not qx_chrome.debugger():
+        return
+    try:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            br = p.chromium.connect_over_cdp(
+                f"http://127.0.0.1:{qx_chrome.PORT}")
+            try:
+                br.new_browser_cdp_session().send("Browser.close")
+            except Exception:
+                pass                      # the connection drops as it closes
+    except Exception as e:
+        log(f"chrome: graceful close failed ({e!r})")
+    for _ in range(20):
+        if not qx_chrome.debugger():
+            log("chrome: closed")
+            return
+        time.sleep(0.5)
+    port = f"--remote-debugging-port={qx_chrome.PORT}"
+    for pr in psutil.process_iter(["name"]):
+        if (pr.info.get("name") or "").lower() == "chrome.exe"                 and port in cmdline(pr):
+            kill_tree(pr)
+    log("chrome: did not close on request, ended it")
 
 
 def kill_tree_parent_only(p):

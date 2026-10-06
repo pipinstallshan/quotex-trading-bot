@@ -132,6 +132,28 @@ def main():
     sup.restart(b, now, "crash", count=True)
     check("a counted restart is counted", len(b.restarts), 1)
 
+    print("\ntrading session (12:00-21:00 UTC, opens 15 min early, closes 20 late)")
+    import calendar
+    def at(y, mo, d, h, mi):
+        return calendar.timegm((y, mo, d, h, mi, 0))
+    # 2026-10-05 is a Monday, 10-09 Friday, 10-10 Saturday
+    check("Mon 11:44 closed", S.in_session(at(2026, 10, 5, 11, 44)), False)
+    check("Mon 11:45 open", S.in_session(at(2026, 10, 5, 11, 45)), True)
+    check("Mon 17:00 open", S.in_session(at(2026, 10, 5, 17, 0)), True)
+    check("Mon 21:19 still open (last trades settling)",
+          S.in_session(at(2026, 10, 5, 21, 19)), True)
+    check("Mon 21:20 closed", S.in_session(at(2026, 10, 5, 21, 20)), False)
+    check("Sat 14:00 closed (weekend)", S.in_session(at(2026, 10, 10, 14, 0)),
+          False)
+    check("Sun 14:00 closed (weekend)", S.in_session(at(2026, 10, 11, 14, 0)),
+          False)
+    check("Mon 03:00 -> next start Mon 11:45",
+          S.next_open(at(2026, 10, 5, 3, 0)), at(2026, 10, 5, 11, 45))
+    check("Mon 22:00 -> next start Tue 11:45",
+          S.next_open(at(2026, 10, 5, 22, 0)), at(2026, 10, 6, 11, 45))
+    check("Fri 22:00 -> next start Mon 11:45, skipping the weekend",
+          S.next_open(at(2026, 10, 9, 22, 0)), at(2026, 10, 12, 11, 45))
+
     print()
     if FAILED:
         print(f"{len(FAILED)} FAILED")

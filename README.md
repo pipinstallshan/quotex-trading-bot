@@ -101,6 +101,13 @@ window and checks every 5 seconds that each one is working, not just open:
 | the supervisor itself dies | `supervisor.bat` restarts it, and it adopts the running bots |
 | Quotex logged out, on the live account, or a bot keeps crashing | Windows notification |
 
+**It only runs during the trading session.** On weekdays it starts everything
+at 11:45 UTC, 15 minutes before trading opens at 12:00, and closes the bots and
+the Quotex Chrome at 21:20 UTC, 20 minutes after trading ends so the last
+5-minute trades settle and get checked. Weekends are skipped. In between, the
+supervisor waits quietly and MetaTrader 5 is left alone. The hours come from
+`TRADE_FROM_HOUR` / `TRADE_TO_HOUR` in `binary-bot/signals.py`.
+
 The old `start.bat`, `mirror.bat` and `watch.bat` now just open the supervisor,
 and it refuses to run twice, so any launcher is safe to double-click.
 
@@ -132,7 +139,7 @@ python test_zone.py         support/resistance zone (11)
 
 ```
 cd quotex-bot
-python test_supervisor.py   restart decisions, hang detection, backoff (17)
+python test_supervisor.py   restarts, hang detection, backoff, session clock (27)
 ```
 
 None of them touch Quotex or the live state.
