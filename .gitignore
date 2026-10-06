@@ -1,0 +1,15 @@
+# Runtime state: trade logs, payout snapshots, captured traffic, the Chrome
+# profile holding the Quotex login, screenshots. Never commit any of it.
+state/
+qx_profile/
+
+# Credentials and the local list of values that must never be published
+mt5_credentials.json
+.sync-block
+.env
+
+__pycache__/
+*.pyc
+*.png
+*.log
+*.jsonl

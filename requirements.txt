@@ -1,0 +1,3 @@
+MetaTrader5    # Windows only; prices, candles and settlement
+playwright     # attaches to the Quotex Chrome over CDP (no browser download needed)
+flask          # local dashboard on port 8766
