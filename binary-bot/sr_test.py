@@ -34,11 +34,9 @@ import math
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
-    os.path.abspath(__file__))), "trading-bot"))
 
 import MetaTrader5 as mt5                                   # noqa: E402
-from broker_mt5 import MT5Mirror                             # noqa: E402
+from mt5feed import MT5Feed as MT5Mirror                             # noqa: E402
 
 from alldata import load_all                                 # noqa: E402
 

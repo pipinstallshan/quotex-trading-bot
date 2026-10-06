@@ -77,9 +77,10 @@ Tested and rejected, with the scripts kept so they can be rerun on new data:
 ## Setup (Windows)
 
 1. Python 3.10+, then `pip install -r requirements.txt`
-2. MetaTrader 5 logged in to a demo account. Copy
-   `trading-bot/mt5_credentials.example.json` to `mt5_credentials.json` and
-   fill it in. This file is git-ignored.
+2. MetaTrader 5 open and logged in to a **demo** account. The paper bot
+   attaches to it and only reads prices. Optionally, copy
+   `binary-bot/mt5_credentials.example.json` to `mt5_credentials.json` to make
+   it log in to a specific account; that file is git-ignored.
 3. Google Chrome at the default install path.
 4. Run `quotex-bot\chrome.bat` and log in to Quotex **demo** in the window it
    opens. The profile is kept in `quotex-bot/state/qx_profile`, so this is
@@ -150,5 +151,5 @@ None of them touch Quotex or the live state.
 | `quotex-bot/supervisor.py` | starts, watches and restarts everything |
 | `quotex-bot/logtee.py` | console + log file + heartbeat for each bot |
 | `quotex-bot/PROTOCOL.md` | the Quotex wire protocol, decoded from live capture |
-| `trading-bot/broker_mt5.py` | MetaTrader 5 adapter (kept at this path so imports are unchanged) |
+| `binary-bot/mt5feed.py` | read-only MetaTrader 5 feed: prices, candles, symbols; cannot place orders |
 | `sync.py` | refreshes this repo from the working folders, with a secret scan |

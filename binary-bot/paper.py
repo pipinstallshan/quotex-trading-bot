@@ -26,9 +26,9 @@ import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(os.path.dirname(HERE), "trading-bot"))
 
-from broker_mt5 import MT5Mirror            # noqa: E402
+# Read-only MetaTrader feed: prices, candles, symbol lookup, no orders.
+from mt5feed import MT5Feed as MT5Mirror      # noqa: E402
 from signals import (RsiFade, WATCHLIST, payout_for,   # noqa: E402
                      hurdle_for, rsi, hour_open, payout_open,
                      zone_distance, on_zone, ZONE_LOOKBACK, ZONE_ATR,

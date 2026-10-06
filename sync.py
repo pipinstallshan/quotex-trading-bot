@@ -1,6 +1,6 @@
 """Refresh this repository from the live working folders.
 
-The bots run from ../binary-bot, ../quotex-bot and ../trading-bot. Those
+The bots run from ../binary-bot and ../quotex-bot. Those
 folders also hold things that must never be published: the Chrome profile
 with the Quotex login, captured WebSocket traffic, trade logs carrying the
 account id, screenshots, and the MetaTrader credentials file. So nothing is
@@ -21,6 +21,7 @@ SRC = os.path.dirname(HERE)
 FILES = {
     "binary-bot": [
         "run.py", "paper.py", "signals.py", "dashboard.py", "qxlink.py",
+        "mt5feed.py",
         "qxpayouts.py", "alldata.py", "reset.py", "start.bat",
         "rsi_strength.py", "sr_test.py", "rules_test.py",
         "test_qxlink.py", "test_qxpayouts.py", "test_zone.py",
@@ -32,7 +33,6 @@ FILES = {
         "PROTOCOL.md", "chrome.bat", "mirror.bat", "watch.bat",
         "supervisor.py", "supervisor.bat", "logtee.py", "test_supervisor.py",
     ],
-    "trading-bot": ["broker_mt5.py"],
 }
 
 # Anything matching these blocks the sync. These are generic shapes of
