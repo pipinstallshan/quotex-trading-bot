@@ -59,15 +59,6 @@ PAYOUTS = os.path.join(HERE, "state", "qx_payouts.jsonl")
 SKIPS = os.path.join(HERE, "state", "qx_mirror_skips.jsonl")
 
 
-def mirror_direction(direction, on_zone):
-    """Direction to send to Quotex: the paper direction, or its opposite
-    when the signal fired on the zone."""
-    d = str(direction).lower()
-    if not on_zone:
-        return d
-    return {"call": "put", "put": "call"}.get(d, d)
-
-
 def log_skip(t, reason):
     try:
         with open(SKIPS, "a", encoding="utf-8") as fh:
@@ -87,9 +78,6 @@ STAKE = 1.0
 # freshly started second laptop placed a trade on a minute-old signal.
 MAX_LAG_S = 6
 
-# On-zone signals: False = trade them in their normal direction (the
-# bounce off support/resistance). True = reverse them (bet on a break).
-ZONE_REVERSE = False
 
 
 def mirror_lateness_s(t, now_ms):
@@ -288,23 +276,9 @@ def main():
                     log_skip(t, daily["msg"])
                     skipped += 1
                     continue
-                # Fired right on the prior 4-hour support/resistance zone.
-                # Traded in its NORMAL direction: a PUT at resistance, a CALL
-                # at support -- the bounce off the zone (user's decision
-                # 2026-10-07). From 2026-10-06 these were reversed to bet on
-                # a breakout; that sent a CALL at a clear EURJPY peak
-                # (00:35 PKT, RSI 70.2, on the 4h high) where the PUT won,
-                # and reversing was never what the user intended.
-                # ZONE_REVERSE keeps the breakout variant available.
-                tag = None
-                if t.get("on_zone"):
-                    tag = "on_zone"
-                    if ZONE_REVERSE:
-                        flipped = mirror_direction(direction, True)
-                        print(f"{stamp} REVERSE {sym:8s} {direction.upper()}"
-                              f" -> {flipped.upper()} -- on the 4h zone "
-                              f"(d {t.get('zone_d')})", flush=True)
-                        direction, tag = flipped, "zone_reversed"
+                # Zone signals trade like any other signal. The tag only
+                # labels them in the signal log for later analysis.
+                tag = "on_zone" if t.get("on_zone") else None
                 table = (q.payouts.get(sym) or {}).get("pay")
                 pay = qxpayouts.granted_pct(sym)
                 if not qxpayouts.tradeable(sym, MIN_PAYOUT):

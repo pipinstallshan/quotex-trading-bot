@@ -31,10 +31,6 @@ BOT_LOG = os.path.join(os.path.dirname(HERE), "binary-bot", "state",
 SIGNALS = os.path.join(HERE, "state", "qx_signals.jsonl")
 TRADES = os.path.join(HERE, "state", "qx_trades.jsonl")
 SKIPS = os.path.join(HERE, "state", "qx_mirror_skips.jsonl")
-try:
-    from qx_mirror import ZONE_REVERSE     # follow whatever the mirror does
-except Exception:
-    ZONE_REVERSE = False
 
 
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "binary-bot"))
@@ -82,11 +78,7 @@ def paper_opens(since_ms):
                 import calendar
                 ms = calendar.timegm(t) * 1000
                 if ms >= since_ms:
-                    d = m.group(3)
-                    # the mirror sends on-zone signals reversed
-                    if "ON ZONE" in line and ZONE_REVERSE:
-                        d = "PUT" if d == "CALL" else "CALL"
-                    out.append((ms, m.group(2), d))
+                    out.append((ms, m.group(2), m.group(3)))
     except OSError:
         pass
     return out

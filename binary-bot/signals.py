@@ -169,10 +169,9 @@ def payout_open(symbol):
 # signals took 2,027 trades to 1,919, accuracy 54.76% -> 55.34%, P&L
 # +$820 -> +$988, better in both halves. The 108 skipped won 44.4%.
 #
-# Only the MIRROR acts on this. The paper bot records every signal with
-# its zone distance, so the filter can be judged on the trades it skips
-# and switched off if they stop losing. Evidence is suggestive, not proven
-# (z = -2.07 against a bar that two tested lookbacks raise above 1.96).
+# Recorded on every trade (zone_d, on_zone) for analysis only. Nothing acts
+# on it: zone signals are traded like any other. Skipping them (2026-10-05)
+# and reversing them (2026-10-06) were both tried and removed.
 ZONE_LOOKBACK = 240      # bars: 4 hours of 1m candles
 ZONE_SKIP = 5            # the move itself is not part of the zone
 ZONE_ATR = 14

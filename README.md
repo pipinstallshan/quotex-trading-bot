@@ -43,7 +43,7 @@ clicking anywhere.
 | Instruments | the 22 Quotex offers as real (non-OTC) and MT5 can price: 20 FX pairs, gold, silver |
 | Hours | 12:00–21:00 UTC (London/New York overlap plus New York) |
 | Payout gate | only pairs **granting** ≥ 80% at that moment |
-| Zone rule | a signal fired right on the prior 4-hour support/resistance zone is traded in its normal direction (PUT at resistance, CALL at support); `ZONE_REVERSE` in `qx_mirror.py` can flip it to a breakout bet |
+| Zones | distance to the prior 4-hour support/resistance zone is recorded on every trade for analysis; it does not change any trade |
 | Timing | placed at the bar close or not at all: skipped if more than 3 s late (6 s for the Quotex order), judged on the broker's clock as well as the PC's; bars that closed before the bot started are never traded |
 | Stake | $1 per trade on Quotex; $10 notional in the paper record |
 
@@ -73,7 +73,7 @@ Tested and rejected, with the scripts kept so they can be rerun on new data:
 | Daily profit target | more green days, about half the profit (coded, off) | `rules_test.py` |
 | Cap on open trades | lower profit at every level | `rules_test.py` |
 | Stronger RSI signals only | trend in the right direction, not significant | `rsi_strength.py` |
-| Fade on a support/resistance zone | 43.8% win rate historically; a reversal rule was tried and dropped | `sr_test.py` |
+| Fade on a support/resistance zone | 43.8% win rate historically; skipping and reversing were both tried and dropped | `sr_test.py` |
 
 ## Setup (Windows)
 
