@@ -352,3 +352,25 @@ WATCHLIST = [
     {"symbol": "XAUUSD", "timeframe": "1m", "expiry_bars": 5,
      "tier": "metal"},
 ]
+
+# --- ENTRY TIMING -------------------------------------------------------
+# A trade is placed at the moment its bar closes, or not at all.
+#
+# Until 2026-10-07 a signal was accepted up to one whole bar (60s) late, and
+# on startup the bot acted on the last bar that had ALREADY closed. Started
+# at 12:03 on a second laptop, it bought USDJPY at 12:03:03 on the bar that
+# closed at 12:02:00 (RSI 26.5) -- the 12:03 bar's RSI was 38.5, no signal.
+# Normal detection is 15-300ms, so 3 seconds is generous for a live signal
+# and rules out anything stale.
+#
+# Lateness is measured on two clocks and the LATER wins: the laptop's, and
+# the broker's own tick time. A laptop whose clock runs behind would
+# otherwise make an old signal look fresh and let it through.
+MAX_ENTRY_LATE_MS = 3000
+
+
+def signal_lateness_ms(now_ms, bar_close_ms, tick_msc=None):
+    """How late acting now would be, in ms, by the less forgiving clock."""
+    local = now_ms - bar_close_ms
+    broker = (tick_msc - bar_close_ms) if tick_msc else 0
+    return max(local, broker, 0)

@@ -238,6 +238,8 @@ class Supervisor:
         self.chrome_fail = 0
         self.chrome_state = "?"
         self.mt5_state = "?"
+        self.clock_state = "?"
+        self.last_clock = 0.0
         self.mt5_path = None
         self.last_tick = time.time()
         self.last_scan = 0.0
@@ -339,6 +341,30 @@ class Supervisor:
         else:
             self.chrome_state = "no Quotex tab"
 
+    def check_clock(self, now):
+        """The paper bot compares this PC's clock with the broker's and
+        writes the result. A wrong clock cannot make it trade late any more,
+        but it does shift the session times and blocks trades if the clock
+        runs ahead, so the user is told to fix it."""
+        try:
+            with open(os.path.join(BINARY, "state", "clock.json"),
+                      encoding="utf-8") as f:
+                c = json.load(f)
+        except (OSError, ValueError):
+            self.clock_state = "?"
+            return
+        if now - c.get("updated", 0) > 300:
+            self.clock_state = "?"
+            return
+        skew = c.get("skew_ms", 0) / 1000.0
+        self.clock_state = f"{skew:+.1f}s"
+        if c.get("bad"):
+            way = "ahead of" if skew > 0 else "behind"
+            self.alert("clock", "This PC's clock is wrong",
+                       f"It is {abs(skew):.0f}s {way} the broker. Open "
+                       "Settings > Time & language > Date & time and click "
+                       "Sync now.")
+
     def check_mt5(self, now):
         running = [p for p in psutil.process_iter(["name", "exe"])
                    if (p.info.get("name") or "").lower() == "terminal64.exe"]
@@ -430,6 +456,7 @@ class Supervisor:
                          f"{'' if hb is None else f' ({hb}s)'}")
         parts.append(f"chrome {h['chrome']}")
         parts.append(f"mt5 {h['mt5']}")
+        parts.append(f"clock {self.clock_state}")
         self.log("status: " + " | ".join(parts))
 
     # -- main loop ------------------------------------------------------------
@@ -505,6 +532,9 @@ class Supervisor:
             if now - self.last_chrome > 15:
                 self.last_chrome = now
                 self.check_chrome(now)
+            if now - self.last_clock > 60:
+                self.last_clock = now
+                self.check_clock(now)
             for b in self.bots:
                 if b.name == "mirror" and self.chrome_state == "DOWN":
                     continue

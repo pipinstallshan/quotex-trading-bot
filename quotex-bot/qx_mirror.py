@@ -80,10 +80,25 @@ def log_skip(t, reason):
         pass
 BAR_SECONDS = 60
 STAKE = 1.0
-# A paper trade is only worth mirroring while it is still fresh. If this
-# process restarts, open.json still holds positions opened minutes ago and
-# firing them now would buy a different bar than the one recorded.
-MAX_LAG_S = 20
+# Place at the signal or not at all. The paper bot already refuses anything
+# more than 3s after its bar closed; this allows the mirror up to 6s in
+# total, which covers subscribing and confirming a few signals that fire
+# in the same second, and nothing older. Was 20s until 2026-10-07, when a
+# freshly started second laptop placed a trade on a minute-old signal.
+MAX_LAG_S = 6
+
+
+def mirror_lateness_s(t, now_ms):
+    """Seconds between the signal's bar close and placing it now.
+
+    Uses what the paper bot recorded -- how late it was at open, judged on
+    the broker's clock as well as the laptop's -- plus the time since then
+    on this same machine's clock, so an error in the laptop clock cancels
+    out. Trades written before those fields existed fall back to comparing
+    with the bar close directly."""
+    if t.get("opened_local_ms") is not None and t.get("late_ms") is not None:
+        return (t["late_ms"] + (now_ms - t["opened_local_ms"])) / 1000.0
+    return (now_ms - (t.get("decided_at") or 0)) / 1000.0
 
 # DAILY PROFIT TARGET (user's rule, 2026-10-06). Once today's REALISED
 # Quotex profit reaches this share of the day's starting balance, stop
@@ -237,11 +252,12 @@ def main():
                 direction = str(t.get("direction", "")).lower()
                 if direction not in ("call", "put"):
                     continue
-                lag = time.time() - (t.get("decided_at") or 0) / 1000.0
+                lag = mirror_lateness_s(t, time.time() * 1000)
                 stamp = time.strftime("%H:%M:%S")
                 if lag > MAX_LAG_S:
                     print(f"{stamp} SKIP  {sym:8s} {direction.upper():4s} "
-                          f"-- {lag:.0f}s stale, not the bar that was "
+                          f"-- {lag:.1f}s after the signal (limit "
+                          f"{MAX_LAG_S}s), not the bar that was "
                           f"recorded", flush=True)
                     log_skip(t, f"stale {lag:.0f}s")
                     skipped += 1

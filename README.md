@@ -44,6 +44,7 @@ clicking anywhere.
 | Hours | 12:00–21:00 UTC (London/New York overlap plus New York) |
 | Payout gate | only pairs **granting** ≥ 80% at that moment |
 | Zone rule | a signal fired right on the prior 4-hour support/resistance zone is placed in the **opposite** direction |
+| Timing | placed at the bar close or not at all: skipped if more than 3 s late (6 s for the Quotex order), judged on the broker's clock as well as the PC's; bars that closed before the bot started are never traded |
 | Stake | $1 per trade on Quotex; $10 notional in the paper record |
 
 **Granted, not table, payout.** Quotex's asset table understates what a
@@ -135,6 +136,7 @@ cd binary-bot
 python test_qxlink.py       Quotex fills joined to the paper record (17)
 python test_qxpayouts.py    granted-payout gate (12)
 python test_zone.py         support/resistance zone (11)
+python test_timing.py       trade at the signal or not at all (11)
 ```
 
 ```

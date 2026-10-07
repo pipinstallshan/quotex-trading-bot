@@ -32,6 +32,7 @@ from mt5feed import MT5Feed as MT5Mirror      # noqa: E402
 from signals import (RsiFade, WATCHLIST, payout_for,   # noqa: E402
                      hurdle_for, rsi, hour_open, payout_open,
                      zone_distance, on_zone, ZONE_LOOKBACK, ZONE_ATR,
+                     signal_lateness_ms, MAX_ENTRY_LATE_MS,
                      TRADE_FROM_HOUR, TRADE_TO_HOUR)
 
 STATE = os.path.join(HERE, "state")
@@ -304,6 +305,52 @@ def settle_due(m, open_trades):
     return still
 
 
+class ClockCheck:
+    """Compare this laptop's clock with the broker's.
+
+    Every 15s read a EURUSD tick. now - tick_time is never below the true
+    clock error and is close to it whenever the tick is fresh, so the
+    smallest value over two minutes estimates the error. Over 5 seconds
+    either way is reported here and in state/clock.json, where the
+    supervisor raises a Windows notification. Trading stays safe either
+    way, because entry lateness already takes the later of both clocks.
+    """
+    EVERY_S, WINDOW_S, LIMIT_MS = 15, 120, 5000
+
+    def __init__(self):
+        self.samples, self.last, self.warned = [], 0.0, 0.0
+
+    def sample(self, m):
+        now = time.time()
+        if now - self.last < self.EVERY_S:
+            return
+        self.last = now
+        try:
+            bk = m.book("EURUSD")
+        except Exception:
+            bk = None
+        if not bk or not bk.get("tick_msc"):
+            return
+        self.samples.append((now, now * 1000 - bk["tick_msc"]))
+        self.samples = [x for x in self.samples
+                        if now - x[0] <= self.WINDOW_S]
+        skew = min(v for _, v in self.samples)
+        bad = abs(skew) > self.LIMIT_MS
+        try:
+            with open(os.path.join(STATE, "clock.json"), "w",
+                      encoding="utf-8") as f:
+                json.dump({"updated": int(now), "skew_ms": int(skew),
+                           "bad": bad}, f)
+        except OSError:
+            pass
+        if bad and now - self.warned > 300:
+            self.warned = now
+            way = "AHEAD of" if skew > 0 else "BEHIND"
+            print(f"  !! this PC's clock is {abs(skew)/1000:.0f}s {way} the "
+                  f"broker. Fix it: Settings > Time & language > Sync now.",
+                  flush=True)
+
+
 def main():
     os.makedirs(STATE, exist_ok=True)
     m = MT5Mirror()
@@ -334,9 +381,12 @@ def main():
     last_report = 0
     errs = 0
 
+    started_ms = time.time() * 1000
+    clock = ClockCheck()
     while True:
         loop_start = time.time()
         heartbeat()
+        clock.sample(m)
         try:
             open_trades = settle_due(m, open_trades)
 
@@ -410,27 +460,28 @@ def main():
                 # was not on offer.
                 if not payout_open(w["symbol"]):
                     continue
-                # Refuse a signal from a bar that closed too long ago.
-                # On startup the bot re-reads an already-closed bar, which
-                # once produced a trade entered 46 SECONDS late -- 15% of a
-                # 5-minute expiry gone before the position existed. A stale
-                # signal is not the strategy being tested, so it is skipped
-                # rather than recorded as one.
-                stale_ms = (time.time() * 1000) - c[-1]["close_time"]
-                if stale_ms > _bar_ms:
-                    print(f"{utc(c[-1]['close_time']):%H:%M:%S} SKIP   "
+                # Act at the bar close or not at all (signals.py, ENTRY
+                # TIMING). A bar that closed before this process started was
+                # never watched live, so it is never traded: that is how a
+                # freshly started bot used to buy a minute-old signal.
+                bar_close = c[-1]["close_time"]
+                if bar_close < started_ms:
+                    print(f"{utc(bar_close):%H:%M:%S} SKIP   "
                           f"{w['symbol']:7s} {sig['direction']:4s} -- bar "
-                          f"closed {stale_ms/1000:.1f}s ago "
-                          f"(>{_bar_ms/1000:.0f}s), too stale to act on",
+                          f"closed before the bot started, not a live signal",
                           flush=True)
                     continue
-                # What price would we ACTUALLY have been struck at?
-                # The cost that genuinely exists is latency: the price moves
-                # between the candle closing and the order landing, and that
-                # gap is measured and recorded on every trade rather than
-                # assumed away.
                 bk = m.book(w["symbol"])
                 now_ms = int(time.time() * 1000)
+                late_ms = signal_lateness_ms(
+                    now_ms, bar_close, (bk or {}).get("tick_msc"))
+                if late_ms > MAX_ENTRY_LATE_MS:
+                    print(f"{utc(bar_close):%H:%M:%S} SKIP   "
+                          f"{w['symbol']:7s} {sig['direction']:4s} -- "
+                          f"{late_ms/1000:.1f}s after the bar closed "
+                          f"(limit {MAX_ENTRY_LATE_MS/1000:.0f}s), "
+                          f"only trades at the signal", flush=True)
+                    continue
                 if bk:
                     # Enter on the BID, because settlement uses a candle
                     # close and MT5 builds candles from BID prices
@@ -474,7 +525,11 @@ def main():
                             "fill_model": "bid_matches_candle_basis",
                             "slippage": live - sig["decision_price"],
                             "zone_d": zone_d,
-                            "on_zone": on_zone(zone_d)})
+                            "on_zone": on_zone(zone_d),
+                            # for the mirror: how late at open (broker-safe)
+                            # and when, on THIS machine's clock, it opened
+                            "late_ms": int(late_ms),
+                            "opened_local_ms": now_ms})
                 open_trades.append(sig)
                 print(f"{utc(sig['decided_at']):%H:%M:%S} OPEN   "
                       f"{w['symbol']:7s} {sig['direction']:4s} @ "

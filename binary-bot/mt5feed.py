@@ -117,7 +117,10 @@ class MT5Feed:
         t = self._tick(sym, tries=2)
         if not t:
             return None
-        return {"bid": t.bid, "ask": t.ask, "tick_time": t.time}
+        # tick_msc is the broker's own clock, in ms. The bot uses it to judge
+        # how late a signal is without trusting the laptop's clock.
+        return {"bid": t.bid, "ask": t.ask, "tick_time": t.time,
+                "tick_msc": int(getattr(t, "time_msc", 0) or t.time * 1000)}
 
     def candles(self, our_symbol, n=120, timeframe="1h"):
         """Candles from the broker, oldest first. The most recent bar is

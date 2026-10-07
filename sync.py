@@ -24,7 +24,7 @@ FILES = {
         "mt5feed.py",
         "qxpayouts.py", "alldata.py", "reset.py", "start.bat",
         "rsi_strength.py", "sr_test.py", "rules_test.py",
-        "test_qxlink.py", "test_qxpayouts.py", "test_zone.py",
+        "test_qxlink.py", "test_qxpayouts.py", "test_zone.py", "test_timing.py",
     ],
     "quotex-bot": [
         "qx_chrome.py", "qx_capture.py", "qx_learn.py", "qx_live.py",
