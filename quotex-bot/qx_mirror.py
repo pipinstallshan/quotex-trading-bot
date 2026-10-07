@@ -87,6 +87,10 @@ STAKE = 1.0
 # freshly started second laptop placed a trade on a minute-old signal.
 MAX_LAG_S = 6
 
+# On-zone signals: False = trade them in their normal direction (the
+# bounce off support/resistance). True = reverse them (bet on a break).
+ZONE_REVERSE = False
+
 
 def mirror_lateness_s(t, now_ms):
     """Seconds between the signal's bar close and placing it now.
@@ -285,21 +289,22 @@ def main():
                     skipped += 1
                     continue
                 # Fired right on the prior 4-hour support/resistance zone.
-                # The fade there won only 43.8% (224 trades): price that
-                # reaches the zone tends to push THROUGH it. So Quotex gets
-                # the OPPOSITE direction -- the breakout -- which would have
-                # won ~56% on the same history (user's decision 2026-10-06;
-                # unproven, 224 trades). The paper bot still records the
-                # normal fade with on_zone=True, so the reversed result is
-                # simply its complement and stays measurable.
-                # None = unknown = trade normally, never reversed on a guess.
+                # Traded in its NORMAL direction: a PUT at resistance, a CALL
+                # at support -- the bounce off the zone (user's decision
+                # 2026-10-07). From 2026-10-06 these were reversed to bet on
+                # a breakout; that sent a CALL at a clear EURJPY peak
+                # (00:35 PKT, RSI 70.2, on the 4h high) where the PUT won,
+                # and reversing was never what the user intended.
+                # ZONE_REVERSE keeps the breakout variant available.
                 tag = None
                 if t.get("on_zone"):
-                    flipped = mirror_direction(direction, True)
-                    print(f"{stamp} REVERSE {sym:8s} {direction.upper()} -> "
-                          f"{flipped.upper()} -- on the 4h zone "
-                          f"(d {t.get('zone_d')})", flush=True)
-                    direction, tag = flipped, "zone_reversed"
+                    tag = "on_zone"
+                    if ZONE_REVERSE:
+                        flipped = mirror_direction(direction, True)
+                        print(f"{stamp} REVERSE {sym:8s} {direction.upper()}"
+                              f" -> {flipped.upper()} -- on the 4h zone "
+                              f"(d {t.get('zone_d')})", flush=True)
+                        direction, tag = flipped, "zone_reversed"
                 table = (q.payouts.get(sym) or {}).get("pay")
                 pay = qxpayouts.granted_pct(sym)
                 if not qxpayouts.tradeable(sym, MIN_PAYOUT):
