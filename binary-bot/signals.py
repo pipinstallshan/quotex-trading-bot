@@ -18,6 +18,15 @@ module is to generate a signal and a timestamp -- nothing about it should
 require trust.
 """
 import datetime as dt
+import os
+import sys
+
+try:
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sys.path.insert(0, ROOT)
+    from bot_config import STRATEGY
+except Exception:  # pragma: no cover
+    STRATEGY = None
 
 
 def rsi_series(closes, period=14):
@@ -52,6 +61,16 @@ class RsiFade:
     name = "rsi_fade"
 
     def __init__(self, period=14, lo=30.0, hi=70.0, expiry_bars=5):
+        # Default ctor args are kept for readability, but when untouched we
+        # source them from the central config so paper, mirror and analysis
+        # cannot drift.
+        if STRATEGY is not None:
+            if period == 14:
+                period = STRATEGY.rsi_period
+            if lo == 30.0:
+                lo = STRATEGY.rsi_lo
+            if hi == 70.0:
+                hi = STRATEGY.rsi_hi
         self.period = period
         self.lo = lo
         self.hi = hi
@@ -110,7 +129,7 @@ class RsiFade:
 # accuracy is 1/1.80 = 55.56%. That is 3.47 points harder than the 92% this
 # was previously scored at, and the difference is not cosmetic: the whole
 # record ran 53.76%, which clears 52.08% and fails 55.56%.
-PAYOUT = 0.80
+PAYOUT = STRATEGY.payout_fallback if STRATEGY is not None else 0.80
 HURDLE = 1.0 / (1.0 + PAYOUT)
 
 
@@ -129,7 +148,9 @@ def payout_for(symbol):
     if qxpayouts is not None:
         # Granted, not table: a 5-minute contract pays ~3 points more than
         # the table shows, and scoring at the table understated every win.
-        pct = qxpayouts.granted_pct(symbol)
+        pct = (qxpayouts.granted_pct_gate(symbol)
+               if hasattr(qxpayouts, "granted_pct_gate")
+               else qxpayouts.granted_pct(symbol))
         if pct:
             return pct / 100.0
     return PAYOUT
@@ -155,7 +176,8 @@ def payout_open(symbol):
         return True
     if not qxpayouts.payouts():
         return True
-    return qxpayouts.tradeable(symbol)
+    floor = STRATEGY.min_payout_pct if STRATEGY is not None else qxpayouts.MIN_PAYOUT_PCT
+    return qxpayouts.tradeable(symbol, floor=floor)
 
 # --- SUPPORT / RESISTANCE ZONE ----------------------------------------
 # Measured 2026-10-05 (sr_test.py, 4,079 trades, every one aligned to its
@@ -172,10 +194,10 @@ def payout_open(symbol):
 # Recorded on every trade (zone_d, on_zone) for analysis only. Nothing acts
 # on it: zone signals are traded like any other. Skipping them (2026-10-05)
 # and reversing them (2026-10-06) were both tried and removed.
-ZONE_LOOKBACK = 240      # bars: 4 hours of 1m candles
-ZONE_SKIP = 5            # the move itself is not part of the zone
-ZONE_ATR = 14
-ZONE_BAND = 0.25         # |distance| under this many ATRs = on the zone
+ZONE_LOOKBACK = STRATEGY.zone_lookback if STRATEGY is not None else 240
+ZONE_SKIP = STRATEGY.zone_skip if STRATEGY is not None else 5
+ZONE_ATR = STRATEGY.zone_atr if STRATEGY is not None else 14
+ZONE_BAND = STRATEGY.zone_band if STRATEGY is not None else 0.25
 
 
 def zone_distance(candles, direction, decided_at, bar_ms=60_000,
@@ -267,8 +289,8 @@ def on_zone(d):
 # Quotex payouts between 16:00 and 21:00, so if NY pays badly, payout_open
 # simply refuses those hours and nothing is placed. Widening the window
 # costs nothing it does not earn.
-TRADE_FROM_HOUR = 12     # inclusive, UTC
-TRADE_TO_HOUR = 21       # exclusive, UTC
+TRADE_FROM_HOUR = STRATEGY.trade_from_hour if STRATEGY is not None else 12
+TRADE_TO_HOUR = STRATEGY.trade_to_hour if STRATEGY is not None else 21
 
 
 def hour_open(utc_hour):
@@ -305,7 +327,7 @@ def hour_open(utc_hour):
 #
 # All 1m bars with a 5-bar expiry -- the setup that produces the most
 # signals per day, which is again about power.
-WATCHLIST = [
+WATCHLIST = list(getattr(STRATEGY, "watchlist", ())) if STRATEGY is not None else [
     {"symbol": "AUDCAD", "timeframe": "1m", "expiry_bars": 5,
      "tier": "major"},
     {"symbol": "AUDCHF", "timeframe": "1m", "expiry_bars": 5,
@@ -365,7 +387,7 @@ WATCHLIST = [
 # Lateness is measured on two clocks and the LATER wins: the laptop's, and
 # the broker's own tick time. A laptop whose clock runs behind would
 # otherwise make an old signal look fresh and let it through.
-MAX_ENTRY_LATE_MS = 3000
+MAX_ENTRY_LATE_MS = STRATEGY.max_entry_late_ms if STRATEGY is not None else 3000
 
 
 def signal_lateness_ms(now_ms, bar_close_ms, tick_msc=None):
