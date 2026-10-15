@@ -1,4 +1,5 @@
-MetaTrader5>=5.0.45   # Windows only; prices, candles and settlement
+MetaTrader5>=5.0.45; platform_system=="Windows"   # Windows only; prices, candles and settlement
 playwright>=1.40      # attaches to the Quotex Chrome over CDP (no browser download needed)
 flask>=2.0            # local dashboard on port 8766
 psutil>=5.9           # supervisor: watches, restarts and adopts the bots
+pytest>=7.0           # tests
