@@ -116,12 +116,18 @@ supervisor waits quietly and MetaTrader 5 is left alone. The hours come from
 
 The mirror and live path can enforce additional demo-only risk stops via env vars:
 
-- `BOT_DAILY_LOSS_LIMIT`: stop placing after realised P&L for the UTC day reaches \(-limit\)
-- `BOT_MAX_CONSECUTIVE_LOSSES`: stop placing after N consecutive realised losses
-- `BOT_MIN_BALANCE`: refuse new trades when the demo balance is below this
+- `BOT_DAILY_LOSS_LIMIT`: stop placing after realised P&L for the UTC day reaches \(-limit\) (default **10.0**)
+- `BOT_MAX_CONSECUTIVE_LOSSES`: stop placing after N consecutive realised losses (default **6**)
+- `BOT_MIN_BALANCE`: refuse new trades when the demo balance is below this (default **20.0**)
 - `BOT_QX_MAX_OPEN_TRADES`: cap total open trades (mirror and `qx_live.py --live`)
 
 These only ever **refuse** trades; they do not change stake sizing.
+
+To explicitly disable any one of the three limits, set it to `0` or `off`:
+
+- `BOT_DAILY_LOSS_LIMIT=0` (or `off`)
+- `BOT_MAX_CONSECUTIVE_LOSSES=0` (or `off`)
+- `BOT_MIN_BALANCE=0` (or `off`)
 
 ### PUT-only frozen-rules experiment
 

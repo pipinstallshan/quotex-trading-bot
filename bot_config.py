@@ -37,6 +37,33 @@ def _env_float(name: str, default: Optional[float]) -> Optional[float]:
     return float(v)
 
 
+def _is_off(v: str) -> bool:
+    s = str(v).strip().lower()
+    return s in ("0", "off", "false", "none", "null")
+
+
+def _env_limit_float(name: str, default: Optional[float]) -> Optional[float]:
+    """Float env var that can be explicitly disabled with 0 / off."""
+    v = os.getenv(name)
+    if v is None or str(v).strip() == "":
+        return default
+    if _is_off(str(v)):
+        return None
+    f = float(v)
+    return None if f == 0 else f
+
+
+def _env_limit_int(name: str, default: Optional[int]) -> Optional[int]:
+    """Int env var that can be explicitly disabled with 0 / off."""
+    v = os.getenv(name)
+    if v is None or str(v).strip() == "":
+        return default
+    if _is_off(str(v)):
+        return None
+    i = int(v)
+    return None if i == 0 else i
+
+
 @dataclass(frozen=True)
 class StrategyConfig:
     # --- RSI fade rule
@@ -106,9 +133,9 @@ class QuotexConfig:
 @dataclass(frozen=True)
 class RiskLimits:
     # All limits are DEMO-only safety features; they should never enable real trading.
-    daily_loss_limit: Optional[float] = None  # e.g. 10.0 means stop after -$10 realised
-    max_consecutive_losses: Optional[int] = None  # e.g. 5 means stop after 5 losses in a row
-    min_balance: Optional[float] = None  # e.g. 20.0 means refuse to place below $20
+    daily_loss_limit: Optional[float] = 10.0  # stop after -$10 realised (default stake is $1)
+    max_consecutive_losses: Optional[int] = 6  # stop after 6 realised losses in a row
+    min_balance: Optional[float] = 20.0  # refuse to place below $20
 
 
 @dataclass(frozen=True)
@@ -143,11 +170,10 @@ QUOTEX = QuotexConfig(
 )
 
 RISK = RiskLimits(
-    daily_loss_limit=_env_float("BOT_DAILY_LOSS_LIMIT", None),
-    max_consecutive_losses=(
-        None if os.getenv("BOT_MAX_CONSECUTIVE_LOSSES") in (None, "")
-        else int(os.getenv("BOT_MAX_CONSECUTIVE_LOSSES"))),
-    min_balance=_env_float("BOT_MIN_BALANCE", None),
+    daily_loss_limit=_env_limit_float("BOT_DAILY_LOSS_LIMIT", RiskLimits.daily_loss_limit),
+    max_consecutive_losses=_env_limit_int("BOT_MAX_CONSECUTIVE_LOSSES",
+                                         RiskLimits.max_consecutive_losses),
+    min_balance=_env_limit_float("BOT_MIN_BALANCE", RiskLimits.min_balance),
 )
 
 EXPERIMENT = ExperimentConfig(
