@@ -19,12 +19,23 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.dirname(HERE)
 
 FILES = {
+    ".": [
+        "README.md",
+        "requirements.txt",
+        "bot_config.py",
+        "pytest.ini",
+        "conftest.py",
+    ],
+    "scripts": [
+        "analyze_trades.py",
+    ],
     "binary-bot": [
         "run.py", "paper.py", "signals.py", "dashboard.py", "qxlink.py",
         "mt5feed.py",
         "qxpayouts.py", "alldata.py", "reset.py", "start.bat",
         "rsi_strength.py", "sr_test.py", "rules_test.py",
         "test_qxlink.py", "test_qxpayouts.py", "test_zone.py", "test_timing.py",
+        "test_payout_handling.py",
     ],
     "quotex-bot": [
         "qx_chrome.py", "qx_capture.py", "qx_learn.py", "qx_live.py",
@@ -32,6 +43,7 @@ FILES = {
         "qx_fire.py", "qx_assets.py", "qx_probe2.py", "qx_shot.py",
         "PROTOCOL.md", "chrome.bat", "mirror.bat", "watch.bat",
         "supervisor.py", "supervisor.bat", "logtee.py", "test_supervisor.py",
+        "risk.py", "test_risk.py",
     ],
 }
 

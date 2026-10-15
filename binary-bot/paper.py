@@ -25,7 +25,16 @@ import time
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
+
+try:
+    from bot_config import PAPER as PAPER_CFG, EXPERIMENT, strategy_fingerprint
+except Exception:  # pragma: no cover
+    PAPER_CFG = None
+    EXPERIMENT = None
+    strategy_fingerprint = None
 
 # Read-only MetaTrader feed: prices, candles, symbol lookup, no orders.
 from mt5feed import MT5Feed as MT5Mirror      # noqa: E402
@@ -42,8 +51,8 @@ SUMMARY_F = os.path.join(STATE, "summary.json")
 
 # 80% on a win, 100% on a loss. Breakeven is 1/1.80 = 55.56%.
 PAYOUT = 0.80
-STAKE = 10.0           # notional per trade, fixed. Binary sizing is flat.
-POLL_SECONDS = 1       # binary expiries are minutes long; detection lag
+STAKE = float(PAPER_CFG.stake) if PAPER_CFG is not None else 10.0
+POLL_SECONDS = float(PAPER_CFG.poll_seconds) if PAPER_CFG is not None else 1
                        # is a real cost, so poll every second
 
 # A signal is decided on a candle's CLOSE, but you cannot be filled at that
@@ -51,7 +60,8 @@ POLL_SECONDS = 1       # binary expiries are minutes long; detection lag
 # The simulator records BOTH: the theoretical close and the live price at
 # detection, then settles on the live one. The difference between them is
 # the cost of latency, and it is reported rather than quietly ignored.
-SETTLE_ON_LIVE_ENTRY = True
+SETTLE_ON_LIVE_ENTRY = (bool(PAPER_CFG.settle_on_live_entry)
+                        if PAPER_CFG is not None else True)
 
 
 def utc(ms):
@@ -152,11 +162,15 @@ def stats(trades):
         return None
     wins = [t for t in settled if t["result"] == "WIN"]
     acc = len(wins) / len(settled)
-    breakeven = 1 / (1 + PAYOUT)
+    pays = [t.get("payout") for t in settled
+            if isinstance(t.get("payout"), (int, float)) and t.get("payout")]
+    avg_pay = (sum(pays) / len(pays)) if pays else PAYOUT
+    breakeven = 1 / (1 + avg_pay)
     return {"settled": len(settled), "wins": len(wins), "accuracy": acc,
             "pnl": sum(t["pnl"] for t in settled),
             "breakeven_needed": breakeven, "edge": acc - breakeven,
-            "ties": len(trades) - len(settled)}
+            "ties": len(trades) - len(settled),
+            "avg_payout": avg_pay}
 
 
 def write_summary(trades, open_trades, watching=None):
@@ -231,7 +245,9 @@ def write_summary(trades, open_trades, watching=None):
         lag["real_accuracy"] = lag["real_wins"] / lag["n"]
         lag["cost"] = lag["ideal_accuracy"] - lag["real_accuracy"]
 
-    out = {"updated": int(time.time() * 1000), "payout": PAYOUT,
+    payout = (s.get("avg_payout") if isinstance(s.get("avg_payout"), (int, float))
+              else PAYOUT)
+    out = {"updated": int(time.time() * 1000), "payout": payout,
            "stake": STAKE, "overall": s, "by_market": by,
            "by_tier": tiers, "by_hour": hours, "by_session": sessions,
            "latency": lag, "open": open_trades,
@@ -279,7 +295,10 @@ def settle_due(m, open_trades):
         if move == 0:
             result, pnl = "TIE", 0.0
         elif (move > 0) == (t["direction"] == "CALL"):
-            result, pnl = "WIN", STAKE * payout_for(t["symbol"])
+            pay = t.get("payout")
+            if not isinstance(pay, (int, float)) or not pay:
+                pay = payout_for(t["symbol"])
+            result, pnl = "WIN", STAKE * float(pay)
         else:
             result, pnl = "LOSS", -STAKE
         rec = dict(t)
@@ -288,10 +307,16 @@ def settle_due(m, open_trades):
         ideal_move = settle - t["decision_price"]
         ideal_win = (ideal_move != 0 and
                      (ideal_move > 0) == (t["direction"] == "CALL"))
+        pay = rec.get("payout")
+        if not isinstance(pay, (int, float)) or not pay:
+            pay = payout_for(t["symbol"])
         rec.update({"settle_price": settle, "settled_at": bar["close_time"],
                     "move": move, "result": result, "pnl": pnl,
-                    "payout": payout_for(t["symbol"]),
-                    "hurdle": hurdle_for(t["symbol"]), "stake": STAKE,
+                    # payout is fixed at OPEN in real trading; keep that value
+                    # for both P&L and the reported hurdle.
+                    "payout": float(pay),
+                    "hurdle": (1.0 / (1.0 + float(pay))) if pay else hurdle_for(t["symbol"]),
+                    "stake": STAKE,
                     "settled_on": basis,
                     "ideal_result": "WIN" if ideal_win else "LOSS",
                     "lag_flipped": (("WIN" if ideal_win else "LOSS")
@@ -357,11 +382,39 @@ def main():
     if not m.connect():
         print(f"broker not connected: {m.reason}")
         return
+    strat_id = (strategy_fingerprint() if strategy_fingerprint else None)
+    put_only = bool(EXPERIMENT and getattr(EXPERIMENT, "put_only", False))
+    strat_ver = (getattr(EXPERIMENT, "strategy_version", None)
+                 if EXPERIMENT is not None else None)
+
+    # In experiment mode, avoid silently mixing incompatible rules in one file.
+    if put_only and strat_id:
+        meta_f = os.path.join(STATE, "strategy.json")
+        prior = None
+        try:
+            with open(meta_f, encoding="utf-8") as fh:
+                prior = json.load(fh)
+        except (OSError, ValueError):
+            prior = None
+        if prior and prior.get("strategy_id") and prior.get("strategy_id") != strat_id:
+            archived = archive_state("strategy_change")
+            save_open([])
+            print(f"strategy changed ({prior.get('strategy_id')} -> {strat_id}); "
+                  f"archived history to {archived}", flush=True)
+        try:
+            with open(meta_f, "w", encoding="utf-8") as fh:
+                json.dump({"strategy_id": strat_id,
+                           "strategy_version": strat_ver,
+                           "put_only": True,
+                           "updated_ms": int(time.time() * 1000)}, fh, indent=1)
+        except OSError:
+            pass
     strategies = [(w, RsiFade(expiry_bars=w["expiry_bars"]))
                   for w in WATCHLIST]
     print(f"paper simulator - {len(strategies)} market/expiry combos, "
-          f"payout {PAYOUT:.0%}, stake ${STAKE:.0f}, "
-          f"breakeven accuracy {1/(1+PAYOUT):.1%}")
+          f"stake ${STAKE:.0f} (flat), "
+          f"payout varies per instrument/hour (paper uses per-trade payout), "
+          f"fallback {PAYOUT:.0%}")
     for w, _ in strategies:
         print(f"  {w.get('tier','?'):17s} {w['symbol']:7s} "
               f"{w['timeframe']:3s} expiry {w['expiry_bars']} bars "
@@ -371,6 +424,9 @@ def main():
           f"UTC only ({TRADE_TO_HOUR - TRADE_FROM_HOUR}h open, "
           f"{24 - (TRADE_TO_HOUR - TRADE_FROM_HOUR)}h closed)")
     print("NO orders are placed anywhere. Settling on broker prices.\n")
+    if put_only:
+        print(f"PUT-ONLY mode enabled. strategy_id={strat_id} version={strat_ver}\n",
+              flush=True)
 
     open_trades = load_open()
     if open_trades:
@@ -445,6 +501,8 @@ def main():
                     continue                      # one at a time per combo
                 sig = strat.signal(c)
                 if not sig:
+                    continue
+                if put_only and sig.get("direction") != "PUT":
                     continue
                 # 21:00-07:00 UTC is closed -- see the note in signals.py.
                 # Gated on the hour the signal was DECIDED, which is the
@@ -526,10 +584,16 @@ def main():
                             "slippage": live - sig["decision_price"],
                             "zone_d": zone_d,
                             "on_zone": on_zone(zone_d),
+                            # payout offered at OPEN time (fixed for a real order)
+                            "payout": payout_for(w["symbol"]),
+                            "hurdle": hurdle_for(w["symbol"]),
                             # for the mirror: how late at open (broker-safe)
                             # and when, on THIS machine's clock, it opened
                             "late_ms": int(late_ms),
-                            "opened_local_ms": now_ms})
+                            "opened_local_ms": now_ms,
+                            "strategy_id": strat_id,
+                            "strategy_version": strat_ver,
+                            "put_only": put_only})
                 open_trades.append(sig)
                 print(f"{utc(sig['decided_at']):%H:%M:%S} OPEN   "
                       f"{w['symbol']:7s} {sig['direction']:4s} @ "

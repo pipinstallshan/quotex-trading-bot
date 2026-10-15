@@ -31,6 +31,16 @@ import time
 
 from qx_chrome import debugger
 from qx_live import MIN_PAYOUT, Quotex
+from risk import RiskLimits, RiskState, check_can_place
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+try:
+    from bot_config import QUOTEX as QX_CFG, RISK as RISK_CFG
+except Exception:  # pragma: no cover
+    QX_CFG = None
+    RISK_CFG = None
 
 # One gate for both sides. The mirror used to filter on its own live table
 # reading while the paper bot filtered on the snapshot file, so the two
@@ -69,14 +79,14 @@ def log_skip(t, reason):
                                  "reason": reason}) + chr(10))
     except OSError:
         pass
-BAR_SECONDS = 60
-STAKE = 1.0
+BAR_SECONDS = int(getattr(QX_CFG, "bar_seconds", 60))
+STAKE = float(getattr(QX_CFG, "stake", 1.0))
 # Place at the signal or not at all. The paper bot already refuses anything
 # more than 3s after its bar closed; this allows the mirror up to 6s in
 # total, which covers subscribing and confirming a few signals that fire
 # in the same second, and nothing older. Was 20s until 2026-10-07, when a
 # freshly started second laptop placed a trade on a minute-old signal.
-MAX_LAG_S = 6
+MAX_LAG_S = float(getattr(QX_CFG, "mirror_max_lag_s", 6.0))
 
 
 
@@ -124,6 +134,39 @@ def today_realised(day):
     except OSError:
         pass
     return total
+
+
+def today_loss_streak(day):
+    """Consecutive-loss streak among trades that CLOSED on this UTC day."""
+    rows = []
+    seen = set()
+    try:
+        with open(LOG_TRADES, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    t = json.loads(line)
+                except ValueError:
+                    continue
+                if t.get("event") != "close":
+                    continue
+                tid = t.get("id")
+                if tid in seen:
+                    continue
+                ts = t.get("closeTimestamp") or 0
+                if time.strftime("%Y-%m-%d", time.gmtime(ts)) != day:
+                    continue
+                seen.add(tid)
+                rows.append((ts, float(t.get("profit") or 0.0)))
+    except OSError:
+        return 0
+    rows.sort(key=lambda x: x[0])
+    streak = 0
+    for _ts, p in rows:
+        if p < 0:
+            streak += 1
+        elif p > 0:
+            streak = 0
+    return streak
 
 
 def day_start_balance(day, balance_now, realised):
@@ -214,10 +257,36 @@ def main():
         if not demo:
             print("  REFUSING: not a confirmed demo account.")
             return
+
+        # Risk limits (demo-only safety). Seed from today's on-disk realised P&L so
+        # a mid-day restart cannot reset the caps.
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        rs = RiskState(day=day,
+                       daily_realised=today_realised(day),
+                       consecutive_losses=today_loss_streak(day))
+        limits = RiskLimits(
+            daily_loss_limit=getattr(RISK_CFG, "daily_loss_limit", None),
+            max_consecutive_losses=getattr(RISK_CFG, "max_consecutive_losses", None),
+            min_balance=getattr(RISK_CFG, "min_balance", None),
+            max_open_trades=int(getattr(QX_CFG, "max_open_trades", 3)),
+        )
+
+        def _on_close(d):
+            try:
+                rs.on_close(float(d.get("profit") or 0.0), d.get("closeTimestamp"))
+            except Exception:
+                pass
+
+        q.on_order_close = _on_close
+
         write_payouts(q)
         qual = {a for a, _p in qxpayouts.qualifying(MIN_PAYOUT)}
         off, nobs, _d = qxpayouts.calibration()
-        print(f"  calibration: table {off:+.1f} pts from {nobs} fills")
+        goff, gq, _gn = (qxpayouts.gate_calibration()
+                         if hasattr(qxpayouts, "gate_calibration")
+                         else (off, 0.5, nobs))
+        print(f"  calibration: table {off:+.1f} pts (median) from {nobs} fills")
+        print(f"               gate  {goff:+.1f} pts (q={gq:.2f}) for trade/no-trade")
         print(f"  {len(qual)} real pairs GRANTING >= {MIN_PAYOUT}%: "
               f"{', '.join(sorted(qual))}\n", flush=True)
 
@@ -254,6 +323,17 @@ def main():
                     log_skip(t, f"stale {lag:.0f}s")
                     skipped += 1
                     continue
+
+                ok, why = check_can_place(state=rs, limits=limits,
+                                          balance=q.balance,
+                                          open_trades=len(q.open_orders))
+                if not ok:
+                    print(f"{stamp} SKIP  {sym:8s} {direction.upper():4s} "
+                          f"-- risk: {why}", flush=True)
+                    log_skip(t, f"risk: {why}")
+                    skipped += 1
+                    continue
+
                 # Daily profit target: re-checked every 30s, not per signal.
                 if DAILY_TP_PCT and time.time() - daily["t"] > 30:
                     daily["t"] = time.time()
@@ -281,11 +361,14 @@ def main():
                 tag = "on_zone" if t.get("on_zone") else None
                 table = (q.payouts.get(sym) or {}).get("pay")
                 pay = qxpayouts.granted_pct(sym)
+                gate_pay = (qxpayouts.granted_pct_gate(sym)
+                            if hasattr(qxpayouts, "granted_pct_gate")
+                            else pay)
                 if not qxpayouts.tradeable(sym, MIN_PAYOUT):
                     print(f"{stamp} SKIP  {sym:8s} {direction.upper():4s} "
-                          f"-- grants ~{pay}% (table {table}%), below the "
-                          f"{MIN_PAYOUT}% floor", flush=True)
-                    log_skip(t, f"payout {pay}% below {MIN_PAYOUT}%")
+                          f"-- grants ~{gate_pay}% (est {pay}%, table {table}%), "
+                          f"below the {MIN_PAYOUT}% floor", flush=True)
+                    log_skip(t, f"payout {gate_pay}% below {MIN_PAYOUT}%")
                     skipped += 1
                     continue
                 secs = int(t.get("expiry_bars") or 1) * BAR_SECONDS
@@ -297,7 +380,14 @@ def main():
                 # send still returned ok. qx_fire.py, which re-subscribed
                 # each time, placed 11 of 11. instruments/update is cheap;
                 # a silently discarded order is not.
-                q.subscribe(sym)
+                try:
+                    q.subscribe(sym)
+                except Exception as exc:
+                    print(f"{stamp} SKIP  {sym:8s} {direction.upper():4s} "
+                          f"-- subscribe failed ({exc!r})", flush=True)
+                    log_skip(t, f"subscribe failed: {exc!r}")
+                    skipped += 1
+                    continue
                 subscribed.add(sym)
                 if dry:
                     print(f"{stamp} WOULD {sym:8s} {direction.upper():4s} "
@@ -305,8 +395,18 @@ def main():
                           flush=True)
                     continue
                 before = set(q.open_orders)
-                res = q.order(sym, direction, rsi=t.get("rsi"), tag=tag,
-                              expiry=secs, stake=STAKE)
+                try:
+                    res = q.order(sym, direction, rsi=t.get("rsi"), tag=tag,
+                                  expiry=secs, stake=STAKE,
+                                  meta={"strategy_id": t.get("strategy_id"),
+                                        "strategy_version": t.get("strategy_version"),
+                                        "put_only": t.get("put_only")})
+                except Exception as exc:
+                    print(f"{stamp} FAIL  {sym:8s} {direction.upper():4s} "
+                          f"-- order failed ({exc!r})", flush=True)
+                    log_skip(t, f"order failed: {exc!r}")
+                    skipped += 1
+                    continue
                 ok = bool(res and res.get("ok"))
                 # "ok" only means the frame left the browser. Wait for the
                 # broker to echo an open order, because the whole failure

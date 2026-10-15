@@ -45,13 +45,16 @@ clicking anywhere.
 | Payout gate | only pairs **granting** ≥ 80% at that moment |
 | Zones | distance to the prior 4-hour support/resistance zone is recorded on every trade for analysis; it does not change any trade |
 | Timing | placed at the bar close or not at all: skipped if more than 3 s late (6 s for the Quotex order), judged on the broker's clock as well as the PC's; bars that closed before the bot started are never traded |
-| Stake | $1 per trade on Quotex; $10 notional in the paper record |
+| Stake | Flat stake (no martingale): default $1 per trade on Quotex; $10 notional in the paper record |
 
 **Granted, not table, payout.** Quotex's asset table understates what a
 5-minute contract pays: across measured fills the broker granted a median
 2–5 points more. The gate uses a payout actually granted on that pair in the
 last 10 minutes if there is one, otherwise the table plus the measured gap
 (`binary-bot/qxpayouts.py`).
+
+For safety, the **trade/no-trade gate uses a conservative calibration**
+(lower-quantile table→granted offset) so it does not overestimate payout.
 
 **Breakeven.** A binary win pays the payout and a loss costs the whole stake,
 so the win rate needed is `1 / (1 + payout)`: 55.6% at 80%, 52.6% at 90%.
@@ -107,7 +110,30 @@ at 11:45 UTC, 15 minutes before trading opens at 12:00, and closes the bots and
 the Quotex Chrome at 21:20 UTC, 20 minutes after trading ends so the last
 5-minute trades settle and get checked. Weekends are skipped. In between, the
 supervisor waits quietly and MetaTrader 5 is left alone. The hours come from
-`TRADE_FROM_HOUR` / `TRADE_TO_HOUR` in `binary-bot/signals.py`.
+`TRADE_FROM_HOUR` / `TRADE_TO_HOUR` (sourced from `bot_config.py`).
+
+### Risk limits (demo safety)
+
+The mirror and live path can enforce additional demo-only risk stops via env vars:
+
+- `BOT_DAILY_LOSS_LIMIT`: stop placing after realised P&L for the UTC day reaches \(-limit\)
+- `BOT_MAX_CONSECUTIVE_LOSSES`: stop placing after N consecutive realised losses
+- `BOT_MIN_BALANCE`: refuse new trades when the demo balance is below this
+- `BOT_QX_MAX_OPEN_TRADES`: cap total open trades (mirror and `qx_live.py --live`)
+
+These only ever **refuse** trades; they do not change stake sizing.
+
+### PUT-only frozen-rules experiment
+
+To collect a clean 500+ demo-trade sample of PUT signals under frozen rules:
+
+1. Enable PUT-only mode:
+   - Set `BOT_PUT_ONLY=1`
+   - Optionally set `BOT_STRATEGY_VERSION` to a label you want embedded
+2. Run as normal (paper decides, mirror follows). The paper bot prints the
+   `strategy_id` on startup and also writes it to `binary-bot/state/strategy.json`.
+3. Analyze demo fills with:
+   - `python scripts/analyze_trades.py --venue quotex --real-only --strategy-id <strategy_id>`
 
 The old `start.bat`, `mirror.bat` and `watch.bat` now just open the supervisor,
 and it refuses to run twice, so any launcher is safe to double-click.
@@ -132,16 +158,7 @@ binary-bot\stateot.log          every paper signal and settlement
 ## Tests
 
 ```
-cd binary-bot
-python test_qxlink.py       Quotex fills joined to the paper record (17)
-python test_qxpayouts.py    granted-payout gate (12)
-python test_zone.py         support/resistance zone (11)
-python test_timing.py       trade at the signal or not at all (11)
-```
-
-```
-cd quotex-bot
-python test_supervisor.py   restarts, hang detection, backoff, session clock (27)
+python -m pytest
 ```
 
 None of them touch Quotex or the live state.
@@ -162,3 +179,5 @@ None of them touch Quotex or the live state.
 | `quotex-bot/PROTOCOL.md` | the Quotex wire protocol, decoded from live capture |
 | `binary-bot/mt5feed.py` | read-only MetaTrader 5 feed: prices, candles, symbols; cannot place orders |
 | `sync.py` | refreshes this repo from the working folders, with a secret scan |
+| `bot_config.py` | shared constants and experiment/risk configuration (env-driven) |
+| `scripts/analyze_trades.py` | experiment analysis (win rate, Wilson CI, payout breakeven, P&L) |

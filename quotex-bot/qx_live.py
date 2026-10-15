@@ -37,8 +37,19 @@ from playwright.sync_api import sync_playwright
 from qx_capture import redact
 from qx_chrome import PORT, URL, debugger
 from qx_learn import HOOK, SEND, clean
+from risk import RiskLimits, RiskState, check_can_place
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+
+try:
+    from bot_config import STRATEGY, QUOTEX, RISK
+except Exception:  # pragma: no cover
+    STRATEGY = None
+    QUOTEX = None
+    RISK = None
+
 LOG = os.path.join(HERE, "state", "qx_trades.jsonl")
 # The broker's close record says what happened but not WHY: it carries no
 # RSI, because the broker has no idea we trade one. Without the trigger
@@ -47,18 +58,19 @@ LOG = os.path.join(HERE, "state", "qx_trades.jsonl")
 # time and join on it afterwards.
 SIGLOG = os.path.join(HERE, "state", "qx_signals.jsonl")
 
-MIN_PAYOUT = 80        # only trade instruments paying at least this
+MIN_PAYOUT = int(getattr(STRATEGY, "min_payout_pct", 80))  # payout floor (%)
 EXCLUDE_OTC = True     # OTC is broker-priced and was measured to be a
                        # random walk; we do not trade it. See
                        # memory: otc-is-a-random-walk.
-TRADE_FROM_HOUR = 12   # UTC, inclusive -- the London/NY overlap
-TRADE_TO_HOUR = 16     # UTC, exclusive. 5pm-9pm Pakistan.
+TRADE_FROM_HOUR = int(getattr(STRATEGY, "trade_from_hour", 12))
+TRADE_TO_HOUR = int(getattr(STRATEGY, "trade_to_hour", 21))
 REFRESH_MIN = 15       # re-read the payout table this often
-PERIOD = 60            # candle seconds for the signal
-EXPIRY = 60            # trade expiry seconds
-STAKE = 1.0
-RSI_LO, RSI_HI = 30.0, 70.0
-MAX_OPEN = 3
+PERIOD = int(getattr(QUOTEX, "bar_seconds", 60))   # candle seconds for the signal
+EXPIRY = int(getattr(QUOTEX, "bar_seconds", 60))   # default trade expiry seconds
+STAKE = float(getattr(QUOTEX, "stake", 1.0))
+RSI_LO = float(getattr(STRATEGY, "rsi_lo", 30.0))
+RSI_HI = float(getattr(STRATEGY, "rsi_hi", 70.0))
+MAX_OPEN = int(getattr(QUOTEX, "max_open_trades", 3))
 
 
 def rsi(closes, n=14):
@@ -94,6 +106,10 @@ class Quotex:
         self.open_orders = {}
         self.closed = set()
         self.balance = None
+        self._last_balance_payload = None
+        self._ws_demo_hint = None  # bool when we can infer it from ws payloads
+        self.on_order_open = None
+        self.on_order_close = None
 
     # -- plumbing -----------------------------------------------------
     def send(self, event, payload=None):
@@ -165,6 +181,12 @@ class Quotex:
                         pass
         elif name in ("s_balance/list", "balance/list") and isinstance(body, dict):
             self.balance = body.get("demoBalance", self.balance)
+            self._last_balance_payload = body
+            if "isDemo" in body:
+                try:
+                    self._ws_demo_hint = bool(int(body.get("isDemo")))
+                except (TypeError, ValueError):
+                    pass
         elif name == "s_orders/open" and isinstance(body, dict):
             self.open_orders[body.get("id")] = body
             pay = body.get("percentProfit", 0)
@@ -173,17 +195,43 @@ class Quotex:
                   f"${body.get('amount')} @ {body.get('openPrice')}  "
                   f"payout {pay}%  needs {100/(1+pay/100):.1f}%", flush=True)
             self._log({"event": "open", **body})
+            if "isDemo" in body:
+                try:
+                    self._ws_demo_hint = bool(int(body.get("isDemo")))
+                except (TypeError, ValueError):
+                    pass
+            if callable(self.on_order_open):
+                try:
+                    self.on_order_open(body)
+                except Exception:
+                    pass
         elif name in ("orders/closed/list", "s_orders/close"):
             rows = body if isinstance(body, list) else [body]
             for d in rows:
                 if not isinstance(d, dict) or d.get("id") in self.closed:
                     continue
                 self.closed.add(d.get("id"))
-                self.open_orders.pop(d.get("id"), None)
+                opened = self.open_orders.pop(d.get("id"), None) or {}
+                if not d.get("asset") and opened.get("asset"):
+                    d = dict(d)
+                    d["asset"] = opened.get("asset")
+                if d.get("percentProfit") is None and opened.get("percentProfit") is not None:
+                    d = dict(d)
+                    d["percentProfit"] = opened.get("percentProfit")
                 pr = d.get("profit", 0)
                 print(f"  << {'WIN ' if pr and pr>0 else 'LOSS'} "
                       f"{d.get('asset')} {pr:+.2f}", flush=True)
                 self._log({"event": "close", **d})
+                if "isDemo" in d:
+                    try:
+                        self._ws_demo_hint = bool(int(d.get("isDemo")))
+                    except (TypeError, ValueError):
+                        pass
+                if callable(self.on_order_close):
+                    try:
+                        self.on_order_close(d)
+                    except Exception:
+                        pass
 
     def _log(self, rec):
         rec["ts"] = int(time.time()*1000)
@@ -192,6 +240,10 @@ class Quotex:
 
     # -- account ------------------------------------------------------
     def is_demo(self):
+        # Prefer a websocket/session hint when we have one: it's the broker's
+        # own idea of the trade stream/account, not a UI string.
+        if self._ws_demo_hint is not None:
+            return bool(self._ws_demo_hint), "ws-hint demo" if self._ws_demo_hint else "ws-hint REAL"
         try:
             t = self.page.title() or ""
         except Exception:
@@ -235,7 +287,7 @@ class Quotex:
         time.sleep(0.4)
 
     def order(self, asset, direction, rsi=None, expiry=None, stake=None,
-              tag=None):
+              tag=None, meta=None):
         demo, label = self.is_demo()
         if not demo:
             raise RuntimeError(f"refusing to trade: account is {label!r}")
@@ -250,12 +302,17 @@ class Quotex:
         # trace is exactly the failure we spent a day chasing, so the
         # attempt is recorded even when it does not become a trade.
         try:
+            extra = meta if isinstance(meta, dict) else {}
             with open(SIGLOG, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps({
                     "ts": int(time.time() * 1000), "asset": asset,
                     "direction": direction, "rsi": rsi, "stake": stake,
                     "expiry": expiry, "requestId": req, "tag": tag,
-                    "sent_ok": bool(res and res.get("ok"))}) + "\n")
+                    "sent_ok": bool(res and res.get("ok")),
+                    **({"strategy_id": extra.get("strategy_id"),
+                        "strategy_version": extra.get("strategy_version"),
+                        "put_only": extra.get("put_only")}
+                       if extra else {})}) + "\n")
         except OSError:
             pass
         return res
@@ -308,10 +365,63 @@ def main():
             print("\n  REFUSING: not a confirmed demo account.")
             return
 
+        # Risk limits (demo-only). Seed from today's realised P&L so restarts
+        # can't reset the caps.
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        realised = 0.0
+        streak = 0
+        seen = set()
+        closes = []
+        try:
+            with open(LOG, encoding="utf-8") as fh:
+                for line in fh:
+                    try:
+                        t = json.loads(line)
+                    except ValueError:
+                        continue
+                    if t.get("event") != "close":
+                        continue
+                    tid = t.get("id")
+                    if not tid or tid in seen:
+                        continue
+                    ts = t.get("closeTimestamp") or 0
+                    if time.strftime("%Y-%m-%d", time.gmtime(ts)) != day:
+                        continue
+                    seen.add(tid)
+                    closes.append((ts, float(t.get("profit") or 0.0)))
+        except OSError:
+            pass
+        closes.sort(key=lambda x: x[0])
+        for _ts, p in closes:
+            realised += p
+            if p < 0:
+                streak += 1
+            elif p > 0:
+                streak = 0
+
+        rs = RiskState(day=day, daily_realised=realised, consecutive_losses=streak)
+        limits = RiskLimits(
+            daily_loss_limit=getattr(RISK, "daily_loss_limit", None),
+            max_consecutive_losses=getattr(RISK, "max_consecutive_losses", None),
+            min_balance=getattr(RISK, "min_balance", None),
+            max_open_trades=MAX_OPEN,
+        )
+
+        def _on_close(d):
+            try:
+                rs.on_close(float(d.get("profit") or 0.0), d.get("closeTimestamp"))
+            except Exception:
+                pass
+
+        q.on_order_close = _on_close
+
         pick = [a for a, _, _ in qual[:8]]
         print(f"\n  subscribing to {len(pick)} instruments over the socket")
         for a in pick:
-            q.subscribe(a)
+            try:
+                q.subscribe(a)
+            except Exception as exc:
+                print(f"  subscribe failed for {a}: {exc!r}", flush=True)
         print(f"  mode: {mode.upper()}   stake ${STAKE}   expiry {EXPIRY}s\n")
 
         placed, last_bar = 0, {}
@@ -343,7 +453,17 @@ def main():
                     continue
                 if any(o.get("asset") == a for o in q.open_orders.values()):
                     continue
-                res = q.order(a, d)
+                ok, why = check_can_place(state=rs, limits=limits,
+                                          balance=q.balance,
+                                          open_trades=len(q.open_orders))
+                if not ok:
+                    print(f"    risk stop: {why}", flush=True)
+                    continue
+                try:
+                    res = q.order(a, d)
+                except Exception as exc:
+                    print(f"    order failed: {exc!r}", flush=True)
+                    continue
                 if res and res.get("ok"):
                     placed += 1
                 else:

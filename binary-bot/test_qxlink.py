@@ -205,3 +205,11 @@ if __name__ == "__main__":
         print(f"{len(FAILED)} FAILED: " + ", ".join(FAILED))
         sys.exit(1)
     print("all pass")
+
+
+def test_qxlink_join_and_sidecar():
+    global FAILED
+    FAILED[:] = []
+    join_tests()
+    signal_tests()
+    assert not FAILED

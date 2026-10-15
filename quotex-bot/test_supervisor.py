@@ -163,3 +163,9 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def test_supervisor_regression():
+    global FAILED
+    FAILED[:] = []
+    main()

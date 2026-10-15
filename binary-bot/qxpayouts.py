@@ -57,6 +57,20 @@ MIN_OBS = 10              # below this the offset is 0: no calibration yet
 OFFSET_LOOKBACK_S = 3 * 86400
 SNAP_MATCH_S = 300        # a table reading must be this fresh to pair a fill
 _gcache = {"t": 0.0, "recent": {}, "offset": 0.0, "n": 0}
+def _offset_quantile():
+    """Quantile used for payout estimates when making trade/no-trade decisions.
+
+    Using the median observed (granted - table) can be optimistic on some
+    instruments/hours. A lower quantile is a conservative guardrail: it
+    trades slightly less, but it avoids claiming a payout that isn't there.
+    """
+    v = os.getenv("BOT_PAYOUT_OFFSET_QUANTILE", "0.25").strip()
+    try:
+        q = float(v)
+    except ValueError:
+        q = 0.25
+    return max(0.0, min(1.0, q))
+
 
 _cache = {"t": 0.0, "pay": {}, "stamp": 0}
 
@@ -199,9 +213,14 @@ def _calibrate(reload_after=60):
         if tab:
             obs.append(granted - tab)
     obs.sort()
-    offset = obs[len(obs) // 2] if len(obs) >= MIN_OBS else 0.0
+    med = obs[len(obs) // 2] if len(obs) >= MIN_OBS else 0.0
+    q = _offset_quantile()
+    q_idx = int(round((len(obs) - 1) * q)) if len(obs) >= MIN_OBS else 0
+    q_idx = max(0, min(len(obs) - 1, q_idx)) if obs else 0
+    gate = obs[q_idx] if len(obs) >= MIN_OBS else 0.0
     _gcache.update({"t": now, "recent": {k: v[1] for k, v in recent.items()},
-                    "offset": float(offset), "n": len(obs)})
+                    "offset": float(med), "offset_gate": float(gate),
+                    "quantile": q, "n": len(obs)})
     return _gcache
 
 
@@ -209,6 +228,12 @@ def calibration():
     """(offset_points, observations, pairs_with_direct_evidence)"""
     c = _calibrate()
     return c["offset"], c["n"], len(c["recent"])
+
+
+def gate_calibration():
+    """(offset_points_used_for_gate, quantile, observations)"""
+    c = _calibrate()
+    return c.get("offset_gate", c["offset"]), c.get("quantile", 0.25), c["n"]
 
 
 def granted_pct(symbol):
@@ -227,6 +252,23 @@ def granted_pct(symbol):
     return int(round(table + c["offset"]))
 
 
+def granted_pct_gate(symbol):
+    """Conservative granted-payout estimate used for gating/scoring.
+
+    Uses direct evidence for this symbol when available; otherwise uses a
+    lower-quantile calibration offset.
+    """
+    table = payout_pct(symbol)
+    if table is None:
+        return None
+    c = _calibrate()
+    direct = c["recent"].get(symbol)
+    if direct is not None:
+        return direct
+    off = c.get("offset_gate", c["offset"])
+    return int(round(table + off))
+
+
 def tradeable(symbol, floor=MIN_PAYOUT_PCT):
     """Is this instrument real, open, and GRANTING at or above the floor?
 
@@ -234,7 +276,7 @@ def tradeable(symbol, floor=MIN_PAYOUT_PCT):
     simulate what could actually have been placed on Quotex, and an
     instrument we have no payout for is one we cannot claim that about.
     """
-    pct = granted_pct(symbol)
+    pct = granted_pct_gate(symbol)
     return pct is not None and pct >= floor
 
 
@@ -242,7 +284,7 @@ def qualifying(floor=MIN_PAYOUT_PCT):
     """[(symbol, granted_pct)] at or above the floor, best first."""
     out = []
     for sym in payouts():
-        g = granted_pct(sym)
+        g = granted_pct_gate(sym)
         if g is not None and g >= floor:
             out.append((sym, g))
     return sorted(out, key=lambda x: -x[1])

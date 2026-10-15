@@ -146,6 +146,9 @@ def quotex_trades():
     out.sort(key=lambda r: r["decided_at"])
     for i, sig in _assign(sigs, out).items():
         out[i]["rsi"] = sig.get("rsi")
+        for k in ("strategy_id", "strategy_version", "put_only", "tag"):
+            if k in sig:
+                out[i][k] = sig.get(k)
     return out
 
 
